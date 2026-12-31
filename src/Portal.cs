@@ -130,7 +130,7 @@ public static partial class Portal
             log.LogInformation("Captive portal API asked by: {Ip} captive={Captive} {Agent}", ip, answer["captive"], agent);
             return Results.Text(JsonSerializer.Serialize(answer), "application/captive+json");
         });
-        app.MapGet("/wifi", () => Page(ByHand.Replace("<a class", "<a data-go class") + """<script src="/portal.js"></script>"""));
+        app.MapGet("/wifi", () => Page(ByHand.Replace("<a class", "<a data-go class")));
 
         app.MapGet("/", async (HttpRequest request) =>
         {
@@ -302,7 +302,6 @@ public static partial class Portal
               {hidden}
               <button>İnternete bağlan</button>
             </form>
-            <script src="/portal.js"></script>
             """, gatewayForm: true);
     }
 
@@ -389,7 +388,7 @@ public static partial class Portal
         <form method="post" action="/giris">
           <input type="hidden" name="state" value="{E(state)}">
           <label for="code">Doğrulama kodu</label>
-          <input id="code" class="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*" required autofocus>
+          <span class="digits"><input id="code" class="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*" required autofocus><i></i><i></i><i></i><i></i><i></i><i></i></span>
           <button>Bağlan</button>
         </form>
         <form method="post" action="/kod" class="again">
@@ -408,7 +407,6 @@ public static partial class Portal
           <input type="hidden" name="state" value="{E(state)}">
           <button>Şimdi kontrol et</button>
         </form>
-        <script src="/portal.js"></script>
         """);
 
     /// <summary>The venue's own text, else the draft. In other languages the English one, when there is one.</summary>
@@ -511,7 +509,7 @@ public static partial class Portal
                 <body class="tema-{brand.Theme}">{picture}<main><header>{(brand.Logo ? $"<img class=\"logo {brand.LogoSize}\" src=\"/logo{query}\" alt=\"\">" : WifiMark)}<p class="site">{E(brand.Name)}</p></header>
                 {(welcome && brand.Welcome != "" ? $"<p class=\"welcome\">{E(brand.Welcome)}</p>" : "")}
                 <div class="body">{Languages.Translate(body, language)}</div>
-                </main></body></html>
+                </main><script src="/portal.js"></script></body></html>
                 """);
         }
     }

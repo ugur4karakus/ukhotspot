@@ -264,7 +264,7 @@ check("look: logo saved", raw("/admin/api/logo", data=png, method="PUT", c=a, ki
 check("look: needs a login", raw("/admin/api/logo", data=png, method="PUT", c=client(), kind="image/png")[0] == 401)
 page = raw(first)[1].decode(); s, image, h = raw("/logo")
 check("look: page shows name, welcome and logo, escaped", "Otel &lt;b&gt;Deniz" in page and "Hoş geldiniz &amp; iyi" in page and 'src="/logo"' in page and s == 200 and image == png and h["Content-Type"] == "image/png", page)
-check("look: dark text on a light button", raw("/marka.css")[1] == b":root{--brand:#ffdd00;--onbrand:#000}", raw("/marka.css"))
+check("look: dark text on a light button", raw("/marka.css")[1] == b":root{--brand:#ffdd00;--onbrand:#000;--deep:.3}", raw("/marka.css"))
 picture = png + bytes(300_000)
 check("look: unknown theme or logo size refused", [call(a, P + "/admin/api/brand", body={"name": "Otel", "color": "", "welcome": "", **x}, method="PUT")[0] for x in ({"theme": "x\"onload="}, {"logoSize": "dev"})] == [400] * 2)
 def put_picture(d):

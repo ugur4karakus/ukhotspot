@@ -87,7 +87,12 @@ public sealed partial class Brands(Db db, HotspotOptions options)
             return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
         }
         var light = 0.2126 * Part(1) + 0.7152 * Part(3) + 0.0722 * Part(5);
-        return $":root{{--brand:{color};--onbrand:{(light > 0.179 ? "#000" : "#fff")}}}";
+        // The waves of the modern theme go away from the text colour, so that text stays readable on them. Very pale colours only get a little darker.
+        var waves = light > 0.6 ? "--deep:.3" : light > 0.179 ? "--shade:255,255,255" : "";
+        // A button in the colour of the page would not be seen: a pale one on white, a very dark one at night.
+        var button = light > 0.8 ? "@media not all and (prefers-color-scheme:dark){:root{--act:#141c1f;--onact:#fff}}"
+            : light < 0.03 ? "@media (prefers-color-scheme:dark){:root{--act:#edf2f2;--onact:#141c1f}}" : "";
+        return $":root{{--brand:{color};--onbrand:{(light > 0.179 ? "#000" : "#fff")};{waves}}}{button}";
     }
 
     private async Task Put(string key, byte[] value)
