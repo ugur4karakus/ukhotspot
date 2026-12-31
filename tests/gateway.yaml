@@ -1,0 +1,23 @@
+# The access point is a Docker network here, and the phone a container that asks for an address by DHCP.
+services:
+  # The status page checks the portal's certificate like a guest's device; here its root is our own.
+  app:
+    environment: { SSL_CERT_FILE: /certs/portal/root.crt }
+  gateway:
+    environment: { PORTAL_URL: "https://app:8443" }
+  gateway-port:
+    networks:
+      edge: { gw_priority: 1 }
+      gateway: {}
+      wifi: { ipv4_address: 10.50.0.1, interface_name: guest0 }
+  phone:
+    image: hotspot-gateway-e2e
+    profiles: [gateway]
+    entrypoint: ["sleep", "infinity"]
+    healthcheck: { disable: true }
+    init: true
+    cap_add: [NET_ADMIN]
+    volumes: ["./tests/phone.py:/phone.py:ro"]
+    networks: { wifi: { ipv4_address: 10.50.0.240 } }
+networks:
+  wifi: { ipam: { config: [{ subnet: 10.50.0.0/24, gateway: 10.50.0.254 }] } }

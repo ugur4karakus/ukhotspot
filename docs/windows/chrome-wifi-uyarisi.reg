@@ -1,0 +1,6 @@
+Windows Registry Editor Version 5.00
+
+; Chrome, Windows'un WiFi giris kontrol adresinde "guvenli baglanti" uyarisi vermez. Baska siteleri etkilemez.
+; Geri almak icin: chrome-wifi-uyarisi-geri-al.reg
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome\HttpAllowlist]
+"9001"="www.msftconnecttest.com"

@@ -1,0 +1,38 @@
+sql {
+	dialect = "postgresql"
+	driver = "rlm_sql_postgresql"
+	server = "db"
+	port = 5432
+	login = "hotspot_radius"
+	password = "$ENV{DB_RADIUS_PASSWORD}"
+	radius_db = "hotspot"
+	acct_table1 = "radacct"
+	acct_table2 = "radacct"
+	postauth_table = "radpostauth"
+	authcheck_table = "radius_check"
+	authreply_table = "radius_reply"
+	# Not used, but the bundled queries refer to them.
+	groupcheck_table = "radgroupcheck"
+	groupreply_table = "radgroupreply"
+	usergroup_table = "radusergroup"
+	client_table = "nas"
+	read_groups = no
+	read_profiles = no
+	read_clients = no
+	delete_stale_sessions = no
+	group_attribute = "SQL-Group"
+	postgresql {
+		send_application_name = yes
+	}
+	pool {
+		start = 1
+		min = 1
+		max = 8
+		spare = 2
+		uses = 0
+		retry_delay = 5
+		lifetime = 0
+		idle_timeout = 60
+	}
+	$INCLUDE ${modconfdir}/${.:name}/main/${dialect}/queries.conf
+}

@@ -1,0 +1,224 @@
+# Hotspot. Run scripts/init.sh once before the first "docker compose up -d --build".
+name: hotspot
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "5" }
+
+x-app-hardening: &app-hardening
+  <<: *hardening
+  read_only: true
+  cap_drop: [ALL]
+  tmpfs: ["/tmp"]
+
+services:
+  db:
+    <<: *hardening
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: hotspot
+      POSTGRES_USER: hotspot_owner
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_owner_password
+    secrets: [db_owner_password]
+    volumes: ["db-data:/var/lib/postgresql/data"]
+    networks: [data]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "hotspot_owner", "-d", "hotspot"]
+      interval: 5s
+      retries: 20
+
+  # One-shot: roles and schema.
+  migrate:
+    <<: *app-hardening
+    image: postgres:17-alpine
+    restart: "no"
+    user: "70:70"
+    entrypoint: ["sh", "/migrate.sh"]
+    secrets: [db_owner_password, db_app_password, db_radius_password]
+    volumes: ["./deploy/migrate.sh:/migrate.sh:ro", "./db:/db:ro"]
+    networks: [data]
+    depends_on:
+      db: { condition: service_healthy }
+
+  # Only for a FortiGate in the same network: docker compose --profile radius up -d. Cloud mode uses SAML instead.
+  radius:
+    <<: *app-hardening
+    image: hotspot-radius
+    profiles: [radius, test, gateway]
+    build: { context: ., dockerfile: radius/Dockerfile }
+    tmpfs: ["/tmp", "/var/run/freeradius:uid=101,gid=101", "/var/log/freeradius:uid=101,gid=101"]
+    environment:
+      RADIUS_CLIENT: ${RADIUS_CLIENT:-172.16.0.0/12}
+      RADIUS_REQUIRE_MA: ${RADIUS_REQUIRE_MA:-yes}
+      RADIUS_FORTIGATE: ${RADIUS_FORTIGATE:-}
+    secrets: [db_radius_password, radius_secret]
+    networks: [data, gateway]
+    ports:
+      - "${RADIUS_BIND:-127.0.0.1}:1812:1812/udp"
+      - "${RADIUS_BIND:-127.0.0.1}:1813:1813/udp"
+      # RADIUS over TLS (docs/diger-markalar.md): the only RADIUS port that may face the internet.
+      - "${RADSEC_BIND:-127.0.0.1}:${RADSEC_PORT:-2083}:2083/tcp"
+    volumes: ["./certs/radsec:/radsec:ro"]
+    mem_limit: 128m
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "/healthcheck.sh"]
+      interval: 15s
+      start_period: 20s
+      start_interval: 2s
+
+  app:
+    <<: *app-hardening
+    image: hotspot-app
+    build: { context: ., dockerfile: deploy/app.Dockerfile }
+    user: "${HOTSPOT_UID:-1000}:${HOTSPOT_GID:-1000}"
+    environment:
+      SITE_NAME: ${SITE_NAME:-Misafir WiFi}
+      GATEWAY_ORIGINS: ${GATEWAY_ORIGINS:?Run scripts/init.sh first}
+      PUBLIC_URL: ${PUBLIC_URL:?Run scripts/init.sh first}
+      SMS_MOCK_URL: ${SMS_MOCK_URL:-}
+      SESSION_MINUTES: ${SESSION_MINUTES:-480}
+      SMS_DAILY_LIMIT: ${SMS_DAILY_LIMIT:-500}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-730}
+      TSA_URL: ${TSA_URL:-}
+      # Guest ports of the FortiGates, for example internal1. Traffic from other ports, such as the office, is not recorded.
+      TRAFFIC_INTERFACES: ${TRAFFIC_INTERFACES:-}
+      # HOST[:3799] of the FortiGate that logs guests in over RADIUS: ends sessions and holds the daily quota.
+      RADIUS_DISCONNECT: ${RADIUS_DISCONNECT:-}
+    secrets: [radius_secret, db_app_password, otp_key, admin_password, encryption_key, webhook_secret, watchguard_secret, tsa_login, sms_relay_key, fortigate_api]
+    volumes: ["./certs:/certs:ro", "./logs:/logs"]
+    networks: [data, edge]
+    # HTTPS with portal and panel. The plain port 8080 has the portal only and is for the tunnel.
+    ports:
+      - "${PANEL_BIND:-127.0.0.1}:${HOTSPOT_PORT:-8096}:8443"
+      # Portal without panel for guests in the local network (docs/on-premise.md). Exists only with certs/portal/tls.crt.
+      - "${GUEST_BIND:-127.0.0.1}:${GUEST_PORT:-8444}:8444/tcp"
+      # The same portal without TLS: leads to HTTPS unless the panel allows plain HTTP (src/Entry.cs).
+      - "${GUEST_BIND:-127.0.0.1}:${GUEST_HTTP_PORT:-8082}:8082/tcp"
+      # Traffic log of the FortiGates, TLS with client certificates (docs/trafik-kaydi.md). May face the internet.
+      - "${TRAFFIC_BIND:-127.0.0.1}:${TRAFFIC_PORT:-6514}:6514/tcp"
+    mem_limit: 256m
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\r\n\r\n' >&3 && head -1 <&3 | grep -q ' 200 '
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      start_interval: 2s
+
+  backup:
+    <<: *app-hardening
+    image: postgres:17-alpine
+    user: "${HOTSPOT_UID:-1000}:${HOTSPOT_GID:-1000}"
+    entrypoint: ["sh", "/backup.sh"]
+    environment: { BACKUP_KEEP: "${BACKUP_KEEP:-14}", BACKUP_COPY: "${BACKUP_COPY:-}", LOG_RETENTION_DAYS: "${LOG_RETENTION_DAYS:-730}" }
+    secrets: [db_owner_password]
+    # /copy: another disk (scripts/backup-copy.sh). "rslave" shows a share that is mounted later.
+    volumes: ["./deploy/backup.sh:/backup.sh:ro", "./backups:/backups", "./logs:/logs:ro", "${BACKUP_COPY:-./backups}:/copy:${BACKUP_COPY:+rslave,}rw"]
+    networks: [data]
+    mem_limit: 128m
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  # Test only: plays the FortiGate. docker compose --profile test up -d
+  gateway-sim:
+    <<: *app-hardening
+    image: hotspot-app
+    profiles: [test]
+    command: ["sim"]
+    user: "${HOTSPOT_UID:-1000}:${HOTSPOT_GID:-1000}"
+    environment:
+      PORTAL_URL: https://localhost:${HOTSPOT_PORT:-8096}
+      GATEWAY_ORIGINS: https://localhost:${SIM_PORT:-8097}
+    secrets: [radius_secret, webhook_secret]
+    volumes: ["./certs:/certs:ro"]
+    networks: [gateway, edge]
+    ports: ["127.0.0.1:${SIM_PORT:-8097}:8443"]
+    mem_limit: 128m
+    depends_on:
+      radius: { condition: service_healthy }
+
+  # Holds the network of the test gateway, and with it the port of the access point: the gateway can restart without losing the port.
+  gateway-port:
+    <<: *hardening
+    image: hotspot-gateway
+    profiles: [gateway]
+    build: { context: ., dockerfile: gateway/Dockerfile }
+    entrypoint: ["sleep", "infinity"]
+    healthcheck: { disable: true }
+    read_only: true
+    cap_drop: [ALL]
+    sysctls: { net.ipv4.ip_forward: 1, net.ipv6.conf.all.disable_ipv6: 1 }
+    init: true
+    networks: [gateway, edge]
+    mem_limit: 16m
+
+  # Test gateway for a real access point on one network port of this server: see docs/gateway.md.
+  gateway:
+    <<: *hardening
+    image: hotspot-gateway
+    profiles: [gateway]
+    read_only: true
+    tmpfs: ["/tmp"]
+    # Rights inside the container's own network only.
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_BIND_SERVICE, NET_RAW, SETUID, SETGID]
+    init: true
+    environment:
+      GUEST_IF: ${GUEST_IF:-guest0}
+      GUEST_ADDRESS: ${GUEST_ADDRESS:-10.50.0.1/24}
+      GUEST_SSID: ${GUEST_SSID:-Misafir-Test}
+      LOGIN_HOST: ${GATEWAY_LOGIN_HOST:-giris-test.example.com}
+      PORTAL_URL: ${PUBLIC_URL}
+      BLOCKED_NETS: ${GATEWAY_BLOCKED_NETS:-}
+    secrets: [radius_secret]
+    volumes: ["./certs/gateway:/cert:ro"]
+    network_mode: "service:gateway-port"
+    mem_limit: 128m
+    depends_on:
+      gateway-port: { condition: service_started }
+      radius: { condition: service_healthy }
+
+  # Public HTTPS for the guest portal: docker compose --profile tunnel up -d. Point the hostname to http://app:8080.
+  cloudflared:
+    <<: *app-hardening
+    image: cloudflare/cloudflared:2026.12.2
+    profiles: [tunnel]
+    command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/secrets/cloudflare_tunnel_token"]
+    secrets: [cloudflare_tunnel_token]
+    networks: [edge]
+    mem_limit: 128m
+    depends_on: [app]
+
+networks:
+  data: { internal: true }
+  gateway: {}
+  edge: {}
+
+volumes:
+  db-data:
+
+secrets:
+  db_owner_password: { file: ./secrets/db_owner_password }
+  db_app_password: { file: ./secrets/db_app_password }
+  db_radius_password: { file: ./secrets/db_radius_password }
+  radius_secret: { file: ./secrets/radius_secret }
+  encryption_key: { file: ./secrets/encryption_key }
+  webhook_secret: { file: ./secrets/webhook_secret }
+  sms_relay_key: { file: ./secrets/sms_relay_key }
+  fortigate_api: { file: ./secrets/fortigate_api }
+  watchguard_secret: { file: ./secrets/watchguard_secret }
+  otp_key: { file: ./secrets/otp_key }
+  tsa_login: { file: ./secrets/tsa_login }
+  admin_password: { file: ./secrets/admin_password }
+  cloudflare_tunnel_token: { file: ./secrets/cloudflare_tunnel_token }
